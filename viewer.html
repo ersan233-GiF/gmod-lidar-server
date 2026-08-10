@@ -1,0 +1,953 @@
+<!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>LIDAR Point Cloud</title><style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:#0a0f14;overflow:hidden;height:100vh;font:11px/1.5 'Segoe UI',system-ui,sans-serif;color:#8ab4d8}
+canvas{display:block;position:fixed;inset:0;z-index:0}
+
+/* ═══ HUD Panel ═══ */
+#hud{position:fixed;top:0;left:0;right:0;z-index:10;pointer-events:none;display:flex;justify-content:space-between;padding:8px 12px}
+.hud-box{background:rgba(4,8,14,.85);border:1px solid rgba(255,255,255,.08);border-radius:6px;padding:6px 10px;backdrop-filter:blur(4px)}
+.hud-title{font-size:13px;font-weight:700;color:#e0f0ff;margin-bottom:2px}
+.hud-row{display:flex;gap:12px;font-size:10px}
+.hud-label{color:#5a7a9a}.hud-val{color:#c0d8f0;font-weight:600}
+.hud-dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:3px;vertical-align:middle}
+.hud-dot.on{background:#00e060;box-shadow:0 0 6px #00e060}.hud-dot.off{background:#f04040;box-shadow:0 0 6px #f04040}.hud-dot.warn{background:#f0a030;box-shadow:0 0 6px #f0a030}
+
+/* ═══ Bottom bar ═══ */
+#bar{position:fixed;bottom:0;left:0;right:0;z-index:10;display:flex;justify-content:space-between;align-items:center;padding:6px 12px;font-size:10px;background:linear-gradient(transparent,rgba(4,8,14,.7))}
+#bar .l{color:#4a6a8a}#bar .m{color:#5a7a9a;text-align:center;flex:1}#bar .r{color:#5a7a9a;text-align:right;display:flex;align-items:center;gap:6px}
+#bar input[type=range]{width:90px;height:3px;accent-color:#4488cc;pointer-events:auto;cursor:pointer}
+#lockHint{position:fixed;bottom:50px;left:12px;z-index:20;pointer-events:none;color:#4a6a8a;font-size:10px;opacity:0.5;transition:opacity .8s}
+#lockHint.hidden{opacity:0}
+
+/* ═══ Help overlay ═══ */
+#help{position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.7);display:none;justify-content:center;align-items:center}
+#help.show{display:flex}
+#help>div{background:#111820;border:1px solid #2a3a4a;border-radius:8px;padding:16px 24px;max-width:420px;color:#8ab4d8;font-size:12px;line-height:1.8}
+#help kbd{display:inline-block;background:#1a2a38;border:1px solid #3a5a78;border-radius:4px;padding:1px 6px;font:11px monospace;color:#c0d8f0;margin:1px}
+
+/* ═══ Toast ═══ */
+#toast{position:fixed;bottom:60px;left:50%;transform:translateX(-50%);z-index:50;pointer-events:none;font-size:11px;color:#fff;background:rgba(0,180,80,.85);padding:5px 14px;border-radius:4px;opacity:0;transition:opacity .3s}
+#toast.show{opacity:1}
+</style></head><body>
+
+<canvas id="c"></canvas>
+
+<div id="hud">
+  <div class="hud-box">
+    <div class="hud-title">◈ LIDAR Scanner</div>
+    <div class="hud-row">
+      <span><span class="hud-dot warn" id="dot"></span><span class="hud-label">链路</span> <span class="hud-val" id="linkSt">等待</span></span>
+      <span><span class="hud-label">扫描</span> <span class="hud-val" id="scanSt">离线</span></span>
+      <span><span class="hud-label">地图</span> <span class="hud-val" id="mapName">--</span></span>
+    </div>
+  </div>
+  <div class="hud-box" style="text-align:right">
+    <div class="hud-title" style="text-align:right">实时指标</div>
+    <div class="hud-row" style="justify-content:flex-end">
+      <span><span class="hud-label">点云</span> <span class="hud-val" id="ptsN">0</span></span>
+      <span><span class="hud-label">FPS</span> <span class="hud-val" id="fpsN">--</span></span>
+      <span><span class="hud-label">帧</span> <span class="hud-val" id="frameN">0</span></span>
+      <span><span class="hud-label">速率</span> <span class="hud-val" id="rateN">0/s</span></span>
+    </div>
+  </div>
+</div>
+
+<div id="bar">
+  <span class="l" id="barL">按 H 查看快捷键</span>
+  <span class="m" id="barM"></span>
+  <span class="r"><span id="barR"></span> 速度 <input type="range" id="spdSlider" min="1" max="200" value="30" step="1" title="飞行速度"> <span id="spdVal">30</span> &nbsp; 灵敏度 <input type="range" id="sensSlider" min="1" max="100" value="25" step="0.5" title="鼠标灵敏度"> <span id="sensVal">25</span>%</span>
+</div>
+
+<div id="help"><div>
+  <b style="color:#e0f0ff">键盘快捷键</b><br>
+  <kbd>1</kbd> 第一人称 &nbsp; <kbd>2</kbd> 第三人称追尾 &nbsp; <kbd>3</kbd> 自由轨道<br>
+  <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 3D飞行 &nbsp; <kbd>Space</kbd> 升 <kbd>Ctrl</kbd> 降<br>
+  <kbd>R</kbd> 重置累积点云 &nbsp; <kbd>F</kbd> 聚焦玩家 &nbsp; <kbd>Ctrl+S</kbd> 导出PLY<br>
+  <kbd>X</kbd> 锁定/解锁相机 &nbsp; <kbd>G</kbd> 切换网格 &nbsp; <kbd>H</kbd> 帮助<br>
+  <kbd>+</kbd><kbd>-</kbd> 点大小 &nbsp; <kbd>O</kbd><kbd>P</kbd> 点密度 &nbsp; <kbd>K</kbd><kbd>L</kbd> 亮度<br>
+  <kbd>[</kbd><kbd>]</kbd> 相机距离 &nbsp; <kbd>G</kbd> 切换网格 &nbsp; <kbd>H</kbd> 帮助<br>
+  <kbd>Esc</kbd> 关闭帮助
+</div></div>
+
+<div id="toast"></div>
+<div id="lockHint" class="hidden">🖱 点击锁定 | Esc 释放</div>
+
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+// ═══════════════════════════════════════════
+// CONSTANTS
+// ═══════════════════════════════════════════
+const MAX_POINTS = 20_000_000;
+const BG_COLOR = 0x0a0f14;
+
+// ═══════════════════════════════════════════
+// STATE
+// ═══════════════════════════════════════════
+const S = {
+  ws: null, rt: null, connected: false,
+  meta: null, pending: [], _pointQueue: [], hasData: false,
+  pts: 0, total: 0, grid: new Map(),
+  pPos: new THREE.Vector3(), pYaw: 0,
+  cam: 2, chase: 400, chaseH: 200, camLocked: false,
+  frameCount: 0, ptsThisSec: 0, lastMetric: 0, rate: 0,
+  ptSize: 0.9, showGrid: true, density: 1, brightness: 1.0,
+  scanActive: false, scanBurst: false,
+  // STATUS 帧数据 + 看门狗
+  raysSec: 0, totalRaysScan: 0, totalPtsScan: 0, sectorPct: 0,
+  lastStatusTime: 0, lastPointTime: 0,
+};
+
+// ═══════════════════════════════════════════
+// THREE.JS SETUP
+// ═══════════════════════════════════════════
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(BG_COLOR);
+scene.fog = new THREE.FogExp2(BG_COLOR, 0.0000008);
+
+const cam = new THREE.PerspectiveCamera(55, 1.6, 4, 80000);
+cam.position.set(500, 600, 800);
+
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('c'), antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const controls = new OrbitControls(cam, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.rotateSpeed = 0.25;
+controls.target.set(0, 0, 0);
+controls.update();
+
+// ═══════════════════════════════════════════
+// SCENE OBJECTS
+// ═══════════════════════════════════════════
+const gridGroup = new THREE.Group();
+scene.add(gridGroup);
+
+// Player marker
+const pMarkerGeo = new THREE.SphereGeometry(8, 12, 12);
+const pMarkerMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+const pMarker = new THREE.Mesh(pMarkerGeo, pMarkerMat);
+pMarker.visible = false;
+scene.add(pMarker);
+const haloGeo = new THREE.TorusGeometry(14, 2, 8, 24);
+const haloMat = new THREE.MeshBasicMaterial({ color: 0x00ff50, transparent: true, opacity: 0.5 });
+const halo = new THREE.Mesh(haloGeo, haloMat);
+pMarker.add(halo);
+const coneGeo = new THREE.ConeGeometry(5, 20, 6, 3);
+const coneMat = new THREE.MeshBasicMaterial({ color: 0x00ff50 });
+const cone = new THREE.Mesh(coneGeo, coneMat);
+cone.position.set(0, 0, -28);
+cone.rotation.x = -Math.PI / 2;
+pMarker.add(cone);
+
+// ═══ 双缓冲点云: 静态(冻结旧点) + 动态(新点) ═══
+// 静态层用StaticDrawUsage, 合并后极少更新 → GPU零开销
+// 动态层用小缓冲区, 每帧增量更新 → 极小上传量
+
+// 共享纹理
+const _ptTex = (() => {
+  const c = document.createElement('canvas'); c.width = 32; c.height = 32;
+  const ctx = c.getContext('2d');
+  const g = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+  g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.4, 'rgba(255,255,255,0.9)');
+  g.addColorStop(0.7, 'rgba(255,255,255,0.3)'); g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, 32, 32);
+  return new THREE.CanvasTexture(c);
+})();
+
+function makePtMaterial() {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uSize: { value: S.ptSize }, uMap: { value: _ptTex },
+      uOpacity: { value: 0.9 }, uBrightness: { value: 1.0 },
+      uCullMode: { value: 0 }, uMaxDist: { value: 20000 },
+    },
+    vertexShader: /* glsl */`
+      varying vec3 vColor; varying float vDist;
+      uniform float uSize, uCullMode, uMaxDist;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        float dist = -mv.z;
+        if (dist > uMaxDist || (uCullMode > 0.5 && mv.z >= 0.0)) {
+          gl_PointSize = 0.0; gl_Position = vec4(0,0,2,1); vColor = color; vDist = dist; return;
+        }
+        gl_Position = projectionMatrix * mv;
+        gl_PointSize = clamp(uSize * (250.0 / dist), 0.2, 18.0);
+        vColor = color; vDist = dist;
+      }`,
+    fragmentShader: /* glsl */`
+      varying vec3 vColor; varying float vDist;
+      uniform sampler2D uMap; uniform float uOpacity, uBrightness;
+      void main() {
+        vec4 tex = texture2D(uMap, gl_PointCoord);
+        float alpha = tex.a * uOpacity * uBrightness / (1.0 + vDist * vDist * 0.00000004);
+        if (alpha < 0.015) discard;
+        float nearW = 1.0 / (1.0 + vDist * 0.012);
+        float farW  = 1.0 - 1.0 / (1.0 + vDist * 0.0006);
+        vec3 col = vColor;
+        col = mix(col, vec3(1.10,0.65,0.20), nearW * 0.5);
+        col = mix(col, vec3(0.25,0.50,0.95), farW * 0.45);
+        col *= uBrightness;
+        gl_FragColor = vec4(col * tex.rgb, alpha);
+      }`,
+    transparent: true, depthWrite: true, depthTest: true,
+    blending: THREE.NormalBlending, vertexColors: true,
+  });
+}
+
+// 静态层 (冻结, StaticDrawUsage, 极少更新)
+const STATIC_BUF = MAX_POINTS;
+const sPos = new Float32Array(STATIC_BUF * 3);
+const sCol = new Float32Array(STATIC_BUF * 3);
+const sGeo = new THREE.BufferGeometry();
+const sPosAttr = new THREE.BufferAttribute(sPos, 3); sPosAttr.setUsage(THREE.StaticDrawUsage);
+const sColAttr = new THREE.BufferAttribute(sCol, 3); sColAttr.setUsage(THREE.StaticDrawUsage);
+sGeo.setAttribute('position', sPosAttr); sGeo.setAttribute('color', sColAttr);
+sGeo.setDrawRange(0, 0);
+const sMat = makePtMaterial();
+const staticCloud = new THREE.Points(sGeo, sMat);
+staticCloud.frustumCulled = false;
+scene.add(staticCloud);
+let staticPts = 0;
+
+// 动态层 (新点, DynamicDrawUsage, 每帧更新)
+const DYN_BUF = 100000;
+const dPos = new Float32Array(DYN_BUF * 3);
+const dCol = new Float32Array(DYN_BUF * 3);
+const dGeo = new THREE.BufferGeometry();
+const dPosAttr = new THREE.BufferAttribute(dPos, 3); dPosAttr.setUsage(THREE.DynamicDrawUsage);
+const dColAttr = new THREE.BufferAttribute(dCol, 3); dColAttr.setUsage(THREE.DynamicDrawUsage);
+dGeo.setAttribute('position', dPosAttr); dGeo.setAttribute('color', dColAttr);
+dGeo.setDrawRange(0, 0);
+const dMat = makePtMaterial();
+const dynamicCloud = new THREE.Points(dGeo, dMat);
+dynamicCloud.frustumCulled = false;
+scene.add(dynamicCloud);
+let dynamicPts = 0;
+
+const MERGE_THRESHOLD = 20000;  // 动态层满2万点后合并(降低merge频率4x)
+const ptMaterial = dMat;  // 兼容旧引用(UI用)
+
+// ═══════════════════════════════════════════
+// COORDINATE TRANSFORM: GMod → Three.js
+// GMod: X=east, Y=north, Z=up
+// Three: X=right, Y=up, Z=south
+// => (x, y, z) → (x, z, -y)
+// ═══════════════════════════════════════════
+const s2t = (x, y, z) => ({ x, y: z, z: -y });
+const n2t = (nx, ny, nz) => nz;
+
+// ═══ 表面着色(预计算高度归一化, 减少分支) ═══
+const surfaceColor = (h, ny) => {
+  const absNY = Math.abs(ny);
+  const ht = Math.max(0, Math.min(1, (h + 500) / 2000));
+  if (absNY > 0.7) {
+    if (ny > 0) return [0.82 + ht * 0.18, 0.28 + ht * 0.52, 0.04 + ht * 0.40];
+    return [0.18 + ht * 0.50, 0.08 + ht * 0.40, 0.22 + ht * 0.50];
+  }
+  if (absNY < 0.3) return [0.02 + ht * 0.06, 0.30 + ht * 0.60, 0.55 + ht * 0.45];
+  const t = (absNY - 0.3) / 0.4;
+  const w = [0.02 + ht * 0.06, 0.30 + ht * 0.60, 0.55 + ht * 0.45];
+  const hz = ny > 0 ? [0.82 + ht * 0.18, 0.28 + ht * 0.52, 0.04 + ht * 0.40] : [0.18 + ht * 0.50, 0.08 + ht * 0.40, 0.22 + ht * 0.50];
+  return [w[0] + (hz[0] - w[0]) * t, w[1] + (hz[1] - w[1]) * t, w[2] + (hz[2] - w[2]) * t];
+};
+
+const DEDUP_CELL = 2;
+// 数值哈希: 整数XOR, 零字符串分配, 零GC压力
+const HASH_P = [73856093, 19349663, 83492791];  // 大质数
+const hashKey = (x, y, z) => (Math.round(x / DEDUP_CELL) * HASH_P[0]) ^ (Math.round(y / DEDUP_CELL) * HASH_P[1]) ^ (Math.round(z / DEDUP_CELL) * HASH_P[2]);
+
+// ═══════════════════════════════════════════
+// GRID BUILDER (map-adaptive, center on map, fixed at y=0)
+// ═══════════════════════════════════════════
+function buildGrid(meta) {
+  while (gridGroup.children.length) gridGroup.remove(gridGroup.children[0]);
+
+  const mx = meta.max[0] - meta.min[0];
+  const my = meta.max[1] - meta.min[1];
+  const extent = Math.max(mx, my) * 1.2;
+  const step = Math.max(128, Math.round(extent / 30 / 128) * 128);
+
+  const cx = (meta.min[0] + meta.max[0]) / 2;
+  const cz = -(meta.min[1] + meta.max[1]) / 2; // FIXED: GMod Y → Three.js -Z
+  const half = extent / 2;
+
+  const gMat = new THREE.LineBasicMaterial({ color: 0x1a3040, transparent: true, opacity: 0.35, depthTest: true });
+
+  for (let i = -half; i <= half; i += step) {
+    const pts1 = [new THREE.Vector3(cx - half, 0.5, cz + i), new THREE.Vector3(cx + half, 0.5, cz + i)];
+    gridGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts1), gMat));
+    const pts2 = [new THREE.Vector3(cx + i, 0.5, cz - half), new THREE.Vector3(cx + i, 0.5, cz + half)];
+    gridGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts2), gMat));
+  }
+
+  const cMat = new THREE.LineBasicMaterial({ color: 0x00ff60, transparent: true, opacity: 0.55, depthTest: false });
+  gridGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(cx - half, 1, cz), new THREE.Vector3(cx + half, 1, cz)]), cMat));
+  gridGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(cx, 1, cz - half), new THREE.Vector3(cx, 1, cz + half)]), cMat));
+
+  const vMat = new THREE.LineBasicMaterial({ color: 0x0a2030, transparent: true, opacity: 0.25, depthTest: true });
+  const corners = [[cx - half, cz - half], [cx + half, cz - half], [cx - half, cz + half], [cx + half, cz + half], [cx, cz]];
+  corners.forEach(([gx, gz]) => {
+    gridGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(gx, -50, gz), new THREE.Vector3(gx, 500, gz)]), vMat));
+  });
+
+  scene.fog = new THREE.FogExp2(BG_COLOR, 0.0000008);
+
+  cam.position.set(cx, extent * 0.4, cz + extent * 0.6);
+  controls.target.set(cx, 0, cz);
+  controls.update();
+}
+
+// ═══════════════════════════════════════════
+// PROCESS FRAME
+// ═══════════════════════════════════════════
+function processFrame(frame) {
+  // Always try to set map_meta first (any frame type may carry it)
+  if (!S.meta) {
+    if (frame.map_meta) {
+      S.meta = frame.map_meta;
+    } else if (frame.player_pos) {
+      const p = frame.player_pos;
+      S.meta = { map: '?', min: [p.x - 4096, p.y - 4096, -1000], max: [p.x + 4096, p.y + 4096, 2000], spawn: [p.x, p.y, p.z] };
+    }
+    if (S.meta) { buildGrid(S.meta); updateMapUI(); }
+  }
+
+  if (frame.type === 'status') {
+    S.scanActive = frame.active;
+    S.scanBurst = frame.burst;
+    S.lastStatusTime = performance.now();
+    if (frame.rays_sec != null) S.raysSec = frame.rays_sec;
+    if (frame.total_rays != null) S.totalRaysScan = frame.total_rays;
+    if (frame.total_points != null) S.totalPtsScan = frame.total_points;
+    if (frame.sector_pct != null) S.sectorPct = frame.sector_pct;
+    // 扫描停止时清空地图信息
+    if (!frame.active) {
+      S.meta = null;
+      updateMapUI();
+    }
+    updateScanUI();
+    updateBar();
+    return;
+  }
+
+  if (!frame.points || !frame.points.length) return;
+
+  S.lastPointTime = performance.now();
+
+  let added = 0;
+  let dCtr = (S._dCtr || 0);
+  for (const p of frame.points) {
+    if (staticPts + dynamicPts + added >= MAX_POINTS) break;
+    if (dynamicPts + added >= DYN_BUF) break;  // 动态缓冲区满
+    dCtr++;
+    if (dCtr % S.density !== 0) continue;
+    const k = hashKey(p.x, p.y, p.z);
+    if (S.grid.has(k)) continue;
+    S.grid.set(k, true);
+
+    const t = s2t(p.x, p.y, p.z);
+    const ny3 = n2t(p.nx, p.ny, p.nz);
+    const [r, g, b] = surfaceColor(t.y, ny3);
+    const i = (dynamicPts + added) * 3;
+    dPos[i] = t.x; dPos[i + 1] = t.y; dPos[i + 2] = t.z;
+    dCol[i] = r; dCol[i + 1] = g; dCol[i + 2] = b;
+    added++;
+  }
+
+  dynamicPts += added;
+  S.pts = staticPts + dynamicPts;
+  S.total += frame.points.length;
+  S.ptsThisSec += frame.points.length;
+  S.frameCount++;
+  S._dCtr = dCtr;
+
+  // 容量警告
+  if (S.pts >= MAX_POINTS * 0.95 && !S._warnMax) {
+    S._warnMax = true;
+    showToast('⚠ 点云已接近上限 ' + (MAX_POINTS/1000).toFixed(0) + 'K，可按 R 重置');
+  }
+
+  S.hasData = true;
+  updateMetricsUI();
+}
+
+// ═══════════════════════════════════════════
+// WEBSOCKET
+// ═══════════════════════════════════════════
+function wsConnect() {
+  if (S.ws && (S.ws.readyState === WebSocket.OPEN || S.ws.readyState === WebSocket.CONNECTING)) return;
+  try { S.ws = new WebSocket('ws://127.0.0.1:21384/ws'); } catch { setLinkStatus('off'); wsRetry(); return; }
+
+  S.ws.onopen = () => {
+    S.connected = true;
+    setLinkStatus('on');
+    if (S.rt) { clearTimeout(S.rt); S.rt = null; }
+  };
+
+  S.ws.onmessage = (e) => {
+    try {
+      const frame = JSON.parse(e.data);
+      // ★ 玩家位置即时更新 (低延迟, 不等批处理)
+      if (frame.player_pos) {
+        const r = frame.player_pos;
+        const t = s2t(r.x, r.y, r.z);
+        S.pPos.set(t.x, t.y, t.z);
+        pMarker.position.copy(t);
+        pMarker.visible = true;
+        if (frame.player_ang) {
+          S.pYaw = (frame.player_ang.yaw - 90) * (Math.PI / 180);
+          pMarker.rotation.set(0, S.pYaw, 0);
+        }
+        S.hasData = true;
+      }
+      // map_meta / status: 只处理元数据, 不处理点(点走队列保证GPU上传)
+      if (frame.map_meta && !S.meta) {
+        S.meta = frame.map_meta;
+        buildGrid(S.meta);
+        updateMapUI();
+      }
+      if (frame.type === 'status') {
+        S.scanActive = frame.active;
+        S.scanBurst = frame.burst;
+        S.lastStatusTime = performance.now();
+        if (frame.rays_sec != null) S.raysSec = frame.rays_sec;
+        if (frame.total_rays != null) S.totalRaysScan = frame.total_rays;
+        if (frame.total_points != null) S.totalPtsScan = frame.total_points;
+        if (frame.sector_pct != null) S.sectorPct = frame.sector_pct;
+        if (!frame.active) { S.meta = null; updateMapUI(); }
+        updateScanUI();
+        updateBar();
+      }
+      // 点云数据统一排队 (保证GPU上传走animate路径)
+      if (frame.points && frame.points.length) {
+        S._pointQueue.push(frame);
+      }
+    } catch { /* ignore */ }
+  };
+
+  S.ws.onerror = () => { setLinkStatus('off'); };
+  S.ws.onclose = () => { S.connected = false; setLinkStatus('off'); wsRetry(); };
+}
+
+function wsRetry() {
+  if (!S.rt) S.rt = setTimeout(() => { S.rt = null; wsConnect(); }, 2000);
+}
+
+// 发送命令到 GMod (通过服务器中转)
+function sendCmd(cmd) {
+  if (S.ws && S.ws.readyState === WebSocket.OPEN) {
+    try { S.ws.send('cmd:' + cmd); } catch {}
+  }
+}
+
+// 自适应采样率: 点越小/密度越高 → 更多射线
+function sendAdaptiveRate() {
+  let factor = 1.0;
+  if (S.ptSize > 6) factor = 0.25;
+  else if (S.ptSize > 3) factor = 0.45;
+  else if (S.ptSize > 2) factor = 0.65;
+  else if (S.ptSize > 1) factor = 0.85;
+  factor /= Math.pow(S.density, 0.3);
+  const rate = Math.round(800000 * Math.max(0.12, factor));
+  sendCmd('set_ray_rate ' + rate);
+}
+
+// ═══════════════════════════════════════════
+// UI UPDATES
+// ═══════════════════════════════════════════
+function setLinkStatus(st) {
+  const dot = document.getElementById('dot');
+  const linkSt = document.getElementById('linkSt');
+  dot.className = 'hud-dot ' + (st === 'on' ? 'on' : st === 'warn' ? 'warn' : 'off');
+  linkSt.textContent = st === 'on' ? '已连接' : st === 'warn' ? '重连中' : '断开';
+}
+
+function updateMapUI() {
+  if (!S.meta) return;
+  document.getElementById('mapName').textContent = S.meta.map || '--';
+}
+
+function updateScanUI() {
+  const el = document.getElementById('scanSt');
+  if (S.scanActive) {
+    el.textContent = S.scanBurst ? '爆发扫描' : '扫描中';
+    el.style.color = S.scanBurst ? '#f0a030' : '#00e060';
+  } else {
+    el.textContent = S.hasData ? '待命中' : '离线';
+    el.style.color = '#5a7a9a';
+  }
+}
+
+function updateMetricsUI() {
+  document.getElementById('ptsN').textContent = S.pts.toLocaleString();
+  document.getElementById('frameN').textContent = S.frameCount;
+
+  const now = performance.now();
+  if (now - S.lastMetric >= 1000) {
+    S.rate = Math.round(S.ptsThisSec / ((now - S.lastMetric) / 1000));
+    S.ptsThisSec = 0;
+    S.lastMetric = now;
+  }
+  document.getElementById('rateN').textContent = S.rate.toLocaleString() + '/s';
+
+  updateBar();
+}
+
+function updateBar() {
+  // 左：扫描实时数据
+  if (S.scanActive) {
+    const burstTag = S.scanBurst ? '⚡爆发 ' : '';
+    const rayK = S.raysSec >= 1000 ? (S.raysSec/1000).toFixed(1)+'K' : S.raysSec;
+    const totalRecv = S.total.toLocaleString();
+    const pct = (S.pts / MAX_POINTS * 100).toFixed(0);
+    const pctWarn = S.pts >= MAX_POINTS * 0.9 ? 'style="color:#f0a030"' : '';
+    document.getElementById('barL').innerHTML =
+      `<span style="color:#00e060">●</span> ${burstTag}射线 ${rayK}/s | 命中 ${S.rate}/s | 接收 ${totalRecv} | 去重 ${S.pts.toLocaleString()} <span ${pctWarn}>${pct}%</span> | 扇区 ${S.sectorPct}% | 总射线 ${(S.totalRaysScan/1e6).toFixed(1)}M`;
+  } else if (S.hasData) {
+    document.getElementById('barL').textContent = '○ 待命中 | 按 H 查看快捷键';
+  } else {
+    document.getElementById('barL').textContent = '等待 GMod 连接... | 按 H 查看快捷键';
+  }
+
+  // 中：点大小 + 相机距离
+  document.getElementById('barM').textContent =
+    `点 ${S.ptSize.toFixed(1)} | 密度 1/${S.density} | 亮度 ${(S.brightness*100).toFixed(0)}% | 相机 ${S.chase}`;
+
+  // 右：玩家坐标 (GMod 原生: X=东, Y=北, Z=高) + 相机模式
+  if (S.hasData) {
+    const lockTag = S.camLocked ? '🔒' : '';
+    document.getElementById('barR').textContent =
+      `玩家 ${S.pPos.x.toFixed(0)}, ${(-S.pPos.z).toFixed(0)}, ${S.pPos.y.toFixed(0)} | ${lockTag} 相机 ${S.cam === 1 ? 'FP' : S.cam === 2 ? '追尾' : '轨道'}`;
+  } else {
+    document.getElementById('barR').textContent = '';
+  }
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 2000);
+}
+
+// ═══════════════════════════════════════════
+// RENDER LOOP — 时间预算处理
+// 每帧固定帧数处理, 零计时器开销, 确定性实时渲染
+// ═══════════════════════════════════════════
+// 统一更新shader uniform (静态+动态双材质)
+function setUniform(key, val) { sMat.uniforms[key].value = val; dMat.uniforms[key].value = val; }
+
+let fpsCounter = 0, fpsLast = 0;
+let _qStart = 0;
+const MAX_FRAMES_BASE = 30;    // 基础帧预算
+
+// 自适应帧预算: 队列积压时加大处理量, 空闲时降低
+function adaptiveMaxFrames() {
+  const ql = S._pointQueue.length;
+  if (ql > 40) return 100;      // 积压严重→全力处理
+  if (ql > 10) return 60;       // 有积压→加速
+  return MAX_FRAMES_BASE;        // 正常
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+
+  const now = performance.now();
+
+  // ═══ 固定帧数预算: 每帧处理≤30帧, 确定性零开销 ═══
+  const q = S._pointQueue;
+  let qi = _qStart;
+  const end = Math.min(q.length, qi + adaptiveMaxFrames());
+
+  while (qi < end) {
+    processFrame(q[qi]);
+    qi++;
+  }
+  _qStart = qi;
+
+  // 全部消费完 → 重置
+  if (_qStart >= q.length) {
+    q.length = 0;
+    _qStart = 0;
+  }
+  // 消费指针过半 → 压缩
+  else if (_qStart > (q.length >>> 1)) {
+    const remaining = q.length - _qStart;
+    for (let i = 0; i < remaining; i++) q[i] = q[_qStart + i];
+    q.length = remaining;
+    _qStart = 0;
+  }
+
+  // ═══ 双缓冲GPU上传 ═══
+  // 动态层: 每帧增量上传
+  if (dynamicPts > 0) {
+    const prevDyn = S._prevDyn || 0;
+    const newDyn = dynamicPts - prevDyn;
+    if (newDyn > 0) {
+      dPosAttr.addUpdateRange(prevDyn * 3, newDyn * 3);
+      dColAttr.addUpdateRange(prevDyn * 3, newDyn * 3);
+      dPosAttr.needsUpdate = true;
+      dColAttr.needsUpdate = true;
+    }
+    dGeo.setDrawRange(0, dynamicPts);
+    S._prevDyn = dynamicPts;
+  }
+
+  // 动态层满 → 合并到静态层
+  if (dynamicPts >= MERGE_THRESHOLD) {
+    sPos.set(dPos.subarray(0, dynamicPts * 3), staticPts * 3);
+    sCol.set(dCol.subarray(0, dynamicPts * 3), staticPts * 3);
+    const newStatic = staticPts + dynamicPts;
+    sPosAttr.addUpdateRange(staticPts * 3, dynamicPts * 3);
+    sColAttr.addUpdateRange(staticPts * 3, dynamicPts * 3);
+    sPosAttr.needsUpdate = true;
+    sColAttr.needsUpdate = true;
+    sGeo.setDrawRange(0, newStatic);
+    staticPts = newStatic;
+    dynamicPts = 0;
+    S._prevDyn = 0;
+    S.pts = staticPts;  // 同步HUD
+    // 清除动态层
+    dGeo.setDrawRange(0, 0);
+    dPosAttr.clearUpdateRanges();
+    dColAttr.clearUpdateRanges();
+  }
+
+  // 统一uSize(两个material共享设置)
+  sMat.uniforms.uSize.value = S.ptSize;
+  dMat.uniforms.uSize.value = S.ptSize;
+
+  // ═══ 3D自由飞行 (每帧, 顺滑60fps+) ═══
+  const moving = keys['w'] || keys['a'] || keys['s'] || keys['d'] || keys[' '] || keys['Control'];
+  if (moving) {
+    if (S.cam !== 3) { S.cam = 3; setUniform('uCullMode', 0); }
+    const baseSpd = (parseInt(spdSlider.value) || 30) * 0.5;  // 每帧, 折半补偿
+    const spd = (pointerLocked ? 1.6 : 1.0) * baseSpd;
+    const look = new THREE.Vector3();
+    cam.getWorldDirection(look);
+    const right = new THREE.Vector3().crossVectors(look, new THREE.Vector3(0, 1, 0)).normalize();
+    const move = new THREE.Vector3();
+    if (keys['w']) move.add(look);
+    if (keys['s']) move.addScaledVector(look, -1);
+    if (keys['a']) move.addScaledVector(right, -1);
+    if (keys['d']) move.add(right);
+    if (keys[' ']) move.y += 1;
+    if (keys['Control']) move.y -= 1;
+    if (move.lengthSq() > 0) {
+      move.normalize().multiplyScalar(spd);
+      controls.target.add(move);
+      cam.position.add(move);
+    }
+  }
+
+  // ═══ 看门狗: STATUS 帧超过 3 秒未更新 → 标记扫描离线 ═══
+  if (S.scanActive && S.lastStatusTime > 0 && now - S.lastStatusTime > 3000) {
+    S.scanActive = false;
+    S.raysSec = 0;
+    updateScanUI();
+    updateBar();
+  }
+
+  // ═══ 命中速率衰减: 超过 2 秒无新点帧 → 速率归零 ═══
+  if (S.rate > 0 && S.lastPointTime > 0 && now - S.lastPointTime > 2000) {
+    S.rate = 0;
+    updateBar();
+  }
+
+  if (S.hasData && !S.camLocked) {
+    if (S.cam === 1) {
+      const eye = S.pPos.clone();
+      eye.y += 48;
+      cam.position.lerp(eye, 0.25);
+      const lookAt = eye.clone().add(new THREE.Vector3(0, 0, -1).applyAxisAngle(new THREE.Vector3(0, 1, 0), S.pYaw).multiplyScalar(500));
+      controls.target.lerp(lookAt, 0.25);
+    } else if (S.cam === 2) {
+      const offset = new THREE.Vector3(0, S.chaseH, S.chase).applyAxisAngle(new THREE.Vector3(0, 1, 0), S.pYaw);
+      cam.position.lerp(S.pPos.clone().add(offset), 0.08);
+      controls.target.lerp(S.pPos, 0.12);
+    }
+  }
+
+  controls.update();
+
+  const t = performance.now() * 0.003;
+  pMarkerMat.color.setRGB(0.6 + 0.4 * Math.sin(t), 1, 0.6 + 0.4 * Math.sin(t));
+  halo.rotation.z += 0.01;
+
+  renderer.render(scene, cam);
+
+  fpsCounter++;
+  if (now - fpsLast >= 1000) {
+    document.getElementById('fpsN').textContent = fpsCounter;
+    fpsCounter = 0;
+    fpsLast = now;
+  }
+}
+
+// ═══════════════════════════════════════════
+// EXPORT: 保存点云为 PLY 文件 (E 键)
+// ═══════════════════════════════════════════
+function exportPLY() {
+  if (S.pts === 0) { showToast('没有点云数据可导出'); return; }
+  const n = staticPts + dynamicPts;
+  let ply = 'ply\nformat ascii 1.0\n';
+  ply += 'comment LIDAR scan of ' + (S.meta ? S.meta.map : '?') + '\n';
+  ply += 'element vertex ' + n + '\n';
+  ply += 'property float x\nproperty float y\nproperty float z\n';
+  ply += 'property uchar red\nproperty uchar green\nproperty uchar blue\n';
+  ply += 'end_header\n';
+  // 导出静态层
+  for (let i = 0; i < staticPts; i++) {
+    const j = i * 3;
+    const tx = sPos[j], ty = sPos[j+1], tz = sPos[j+2];
+    ply += tx.toFixed(3) + ' ' + (-tz).toFixed(3) + ' ' + ty.toFixed(3) + ' ' +
+      Math.round(sCol[j]*255) + ' ' + Math.round(sCol[j+1]*255) + ' ' + Math.round(sCol[j+2]*255) + '\n';
+  }
+  // 导出动态层
+  for (let i = 0; i < dynamicPts; i++) {
+    const j = i * 3;
+    const tx = dPos[j], ty = dPos[j+1], tz = dPos[j+2];
+    ply += tx.toFixed(3) + ' ' + (-tz).toFixed(3) + ' ' + ty.toFixed(3) + ' ' +
+      Math.round(dCol[j]*255) + ' ' + Math.round(dCol[j+1]*255) + ' ' + Math.round(dCol[j+2]*255) + '\n';
+  }
+  const blob = new Blob([ply], { type: 'text/plain' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  a.download = 'lidar_' + (S.meta ? S.meta.map : 'scan') + '_' + n + 'pts_' + ts + '.ply';
+  a.click();
+  URL.revokeObjectURL(url);
+  showToast('已导出 ' + n.toLocaleString() + ' 点 → ' + a.download);
+}
+
+// ═══════════════════════════════════════════
+// KEYBOARD
+// ═══════════════════════════════════════════
+const keys = {};
+addEventListener('keydown', (e) => {
+  // 阻止Space/Ctrl默认行为, 记录为移动键
+  if (e.key === ' ' || e.key === 'Control') {
+    e.preventDefault();
+    keys[e.key] = true;
+    return;
+  }
+  // 统一小写记录移动键
+  if (!e.ctrlKey) keys[e.key.toLowerCase()] = true;
+  switch (e.key) {
+    case '1': S.cam = 1; setUniform('uCullMode', 1); showToast('第一人称 (前方点云优化)'); updateBar(); break;
+    case '2': S.cam = 2; setUniform('uCullMode', 0); showToast('第三人称追尾'); updateBar(); break;
+    case '3': S.cam = 3; setUniform('uCullMode', 0); showToast('自由轨道'); updateBar(); break;
+    case 'r': case 'R':
+      staticPts = 0; dynamicPts = 0; S._prevDyn = 0;
+      S.pts = 0; S.total = 0; S.frameCount = 0; S.rate = 0; S.ptsThisSec = 0;
+      S.grid.clear(); S._warnMax = false;
+      S._pointQueue.length = 0; _qStart = 0;
+      sPosAttr.clearUpdateRanges(); sPosAttr.needsUpdate = true;
+      sColAttr.clearUpdateRanges(); sColAttr.needsUpdate = true;
+      sGeo.setDrawRange(0, 0);
+      dPosAttr.clearUpdateRanges(); dPosAttr.needsUpdate = true;
+      dColAttr.clearUpdateRanges(); dColAttr.needsUpdate = true;
+      dGeo.setDrawRange(0, 0);
+      updateMetricsUI();
+      showToast('点云已重置 (上限 ' + (MAX_POINTS/1000).toFixed(0) + 'K)');
+      break;
+    case 'f': case 'F':
+      if (S.hasData) {
+        controls.target.copy(S.pPos);
+        cam.position.copy(S.pPos.clone().add(new THREE.Vector3(0, S.chaseH, S.chase).applyAxisAngle(new THREE.Vector3(0, 1, 0), S.pYaw)));
+        controls.update();
+        showToast('聚焦玩家');
+      }
+      break;
+    case 'g': case 'G':
+      S.showGrid = !S.showGrid;
+      gridGroup.visible = S.showGrid;
+      showToast(S.showGrid ? '网格: 开' : '网格: 关');
+      break;
+    case 'h': case 'H':
+      document.getElementById('help').classList.toggle('show');
+      break;
+    case 'Escape':
+      document.getElementById('help').classList.remove('show');
+      break;
+    case 's': case 'S':
+      if (e.ctrlKey) { e.preventDefault(); exportPLY(); }
+      break;
+    case 'x': case 'X':
+      S.camLocked = !S.camLocked;
+      showToast(S.camLocked ? '相机已锁定 (自由观察)' : '相机已解锁 (跟随玩家)');
+      updateBar();
+      break;
+    case '=': case '+':
+      S.ptSize = Math.min(20, S.ptSize + 0.3);
+      setUniform('uSize', S.ptSize);
+      showToast('点大小: ' + S.ptSize.toFixed(1));
+      updateBar();
+      sendAdaptiveRate();
+      break;
+    case '-':
+      S.ptSize = Math.max(0.3, S.ptSize - 0.3);
+      setUniform('uSize', S.ptSize);
+      showToast('点大小: ' + S.ptSize.toFixed(1));
+      updateBar();
+      sendAdaptiveRate();
+      break;
+    case '[':
+      S.chase = Math.max(50, S.chase - 50);
+      S.chaseH = Math.max(20, S.chaseH - 25);
+      showToast('相机距离: ' + S.chase);
+      updateBar();
+      break;
+    case ']':
+      S.chase = Math.min(5000, S.chase + 50);
+      S.chaseH = Math.min(2500, S.chaseH + 25);
+      showToast('相机距离: ' + S.chase);
+      updateBar();
+      break;
+    case ',': case 'o': case 'O':
+      S.density = Math.max(1, S.density - 1);
+      showToast('点密度: 1/' + S.density + (S.density === 1 ? ' (全量)' : ''));
+      updateBar();
+      sendAdaptiveRate();
+      break;
+    case '.': case 'p': case 'P':
+      S.density = Math.min(16, S.density + 1);
+      showToast('点密度: 1/' + S.density);
+      updateBar();
+      sendAdaptiveRate();
+      break;
+    case ';': case 'k': case 'K':
+      S.brightness = Math.max(0.2, S.brightness - 0.1);
+      setUniform('uBrightness', S.brightness);
+      showToast('亮度: ' + (S.brightness * 100).toFixed(0) + '%');
+      break;
+    case '\'': case 'l': case 'L':
+      S.brightness = Math.min(3.0, S.brightness + 0.1);
+      setUniform('uBrightness', S.brightness);
+      showToast('亮度: ' + (S.brightness * 100).toFixed(0) + '%');
+      break;
+    case '9':
+      const d = Math.max(500, sMat.uniforms.uMaxDist.value - 1000);
+      setUniform('uMaxDist', d);
+      showToast('渲染距离: ' + (d / 1000).toFixed(1) + 'K');
+      break;
+    case '0':
+      const d2 = Math.min(50000, sMat.uniforms.uMaxDist.value + 1000);
+      setUniform('uMaxDist', d2);
+      showToast('渲染距离: ' + (d2 / 1000).toFixed(1) + 'K');
+      break;
+  }
+});
+
+addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
+
+// 窗口失焦时清除所有按键状态 (防止卡键)
+addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+
+// ═══ 鼠标指针锁定 ═══
+const lockHint = document.getElementById('lockHint');
+let pointerLocked = false;
+
+renderer.domElement.addEventListener('click', () => {
+  if (!pointerLocked) renderer.domElement.requestPointerLock();
+});
+
+function onPointerMove(e) {
+  if (!pointerLocked) return;
+  const rx = e.movementX * controls.rotateSpeed * 0.004;
+  const ry = e.movementY * controls.rotateSpeed * 0.004;
+
+  // FPS风格: 相机原地旋转, 以自身为轴
+  // 水平: 绕世界Y轴
+  cam.rotateOnWorldAxis(new THREE.Vector3(0, 1, 0), -rx);
+  // 垂直: 绕相机局部X轴, 取反使上推=仰视
+  const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion);
+  cam.rotateOnWorldAxis(right, -ry);
+
+  // 限制垂直角度防止翻转
+  const dir = new THREE.Vector3();
+  cam.getWorldDirection(dir);
+  const upDot = dir.dot(new THREE.Vector3(0, 1, 0));
+  if (upDot > 0.98) cam.rotateX(-0.01);
+  if (upDot < -0.98) cam.rotateX(0.01);
+
+  // 更新轨道目标到前方
+  controls.target.copy(cam.position).addScaledVector(dir, 1000);
+}
+
+document.addEventListener('pointerlockchange', () => {
+  pointerLocked = document.pointerLockElement === renderer.domElement;
+  lockHint.classList.toggle('hidden', pointerLocked);
+  controls.enabled = !pointerLocked;
+  if (pointerLocked) {
+    document.addEventListener('mousemove', onPointerMove, {passive: true});
+    document.addEventListener('wheel', onWheelLocked, {passive: true});
+  } else {
+    document.removeEventListener('mousemove', onPointerMove);
+    document.removeEventListener('wheel', onWheelLocked);
+  }
+});
+
+// 锁定时的滚轮缩放
+function onWheelLocked(e) {
+  const d = e.deltaY > 0 ? 1.08 : 0.92;
+  const offset = cam.position.clone().sub(controls.target);
+  const newLen = Math.max(controls.minDistance, Math.min(controls.maxDistance, offset.length() * d));
+  offset.normalize().multiplyScalar(newLen);
+  cam.position.copy(controls.target).add(offset);
+}
+// 延迟显示提示
+setTimeout(() => lockHint.classList.remove('hidden'), 3000);
+
+// ═══ 灵敏度滑块 ═══
+const sensSlider = document.getElementById('sensSlider');
+const sensVal = document.getElementById('sensVal');
+sensSlider.addEventListener('input', () => {
+  controls.rotateSpeed = sensSlider.value / 100;
+  sensVal.textContent = parseFloat(sensSlider.value).toFixed(1);
+});
+
+// ═══ 飞行速度滑块 ═══
+const spdSlider = document.getElementById('spdSlider');
+const spdVal = document.getElementById('spdVal');
+spdSlider.addEventListener('input', () => {
+  spdVal.textContent = spdSlider.value;
+});
+
+// ═══ 3D自由飞行: W=前 S=后 A=左 D=右 Space=升 Ctrl=降 ═══
+// ═══════════════════════════════════════════
+// RESIZE
+// ═══════════════════════════════════════════
+addEventListener('resize', () => {
+  cam.aspect = innerWidth / innerHeight;
+  cam.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+addEventListener('wheel', (e) => {
+  if (S.cam === 3) return;
+  S.chase += e.deltaY * 0.5;
+  S.chaseH += e.deltaY * 0.25;
+  S.chase = Math.max(30, Math.min(10000, S.chase));
+  S.chaseH = Math.max(10, Math.min(5000, S.chaseH));
+  updateBar();
+}, { passive: true });
+
+// ═══════════════════════════════════════════
+// STARTUP
+// ═══════════════════════════════════════════
+setLinkStatus('warn');
+wsConnect();
+animate();
+updateScanUI();
+updateBar();
+console.log('[LIDAR Viewer] v3 初始化完成');
+</script></body></html>

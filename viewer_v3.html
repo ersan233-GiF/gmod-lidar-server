@@ -1,0 +1,215 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>LIDAR Viewer v3</title><style>
+:root{--bg:#0a0e14;--panel:#10161e;--border:#1a2430;--green:#00e060;--cyan:#00b8e0;--text:#8090a0;--bright:#c0d0e0;--dim:#405060;--red:#e04040}
+*{margin:0;padding:0;box-sizing:border-box}
+body{background:var(--bg);font:12px/1.5 'Segoe UI','Consolas',monospace;overflow:hidden;height:100vh;color:var(--text)}
+#vp{position:fixed;inset:0;z-index:1}
+#panel{position:fixed;top:0;left:0;bottom:0;width:260px;z-index:10;background:var(--panel);border-right:1px solid var(--border);display:flex;flex-direction:column;transition:transform .25s}
+#panel.hidden{transform:translateX(-260px)}
+#ph{display:flex;align-items:center;gap:10px;padding:10px 14px;border-bottom:1px solid var(--border)}
+#ph .logo{font-size:16px;font-weight:700;color:var(--green);letter-spacing:2px}
+#ph .ver{font-size:10px;color:var(--dim)}
+#pc{flex:1;overflow-y:auto;padding:8px 12px}
+#pc .sec{margin-bottom:10px}
+#pc .sec .tt{font-size:10px;color:var(--dim);text-transform:uppercase;letter-spacing:1px;margin-bottom:4px;padding-left:2px}
+#pc button{display:block;width:100%;margin:2px 0;padding:7px 10px;font:inherit;font-size:11px;color:var(--text);background:transparent;border:1px solid transparent;border-radius:4px;cursor:pointer;text-align:left;transition:all .12s}
+#pc button:hover{background:rgba(255,255,255,0.04);color:var(--bright)}
+#pc button.on{background:rgba(0,224,96,0.08);color:var(--green);border-color:rgba(0,224,96,0.2)}
+#pc .sep{height:1px;background:var(--border);margin:6px 0}
+#pc .kv{display:flex;justify-content:space-between;padding:3px 2px;font-size:11px}
+#pc .kv .k{color:var(--dim)}#pc .kv .v{color:var(--cyan);font-weight:600}
+#pf{padding:10px 14px;border-top:1px solid var(--border);font-size:10px;color:var(--dim)}
+#pf .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:4px;vertical-align:middle}
+#pf .dot.on{background:var(--green);box-shadow:0 0 6px var(--green)}
+#pf .dot.off{background:var(--red)}
+#toggle{position:fixed;top:10px;left:270px;z-index:11;width:24px;height:24px;border-radius:4px;background:var(--panel);border:1px solid var(--border);color:var(--text);cursor:pointer;font-size:14px;display:flex;align-items:center;justify-content:center;transition:left .25s}
+#toggle.open{left:10px}
+#hint{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:10;font-size:10px;color:var(--dim);pointer-events:none;transition:opacity .8s}
+</style></head><body>
+<div id="vp"></div>
+<div id="toggle" class="open" onclick="document.getElementById('panel').classList.toggle('hidden');this.classList.toggle('open')">☰</div>
+<div id="panel">
+  <div id="ph"><span class="logo">◈ LIDAR</span><span class="ver">v3</span></div>
+  <div id="pc">
+    <div class="sec"><div class="tt">摄像机模式</div>
+      <button id="cam1" onclick="setCam(1)">🎯 第一人称</button>
+      <button id="cam3" class="on" onclick="setCam(2)">👤 第三人称</button>
+      <button id="camF" onclick="setCam(3)">🔄 自由轨道</button>
+    </div>
+    <div class="sep"></div>
+    <div class="sec"><div class="tt">渲染模式</div>
+      <button id="mAcc" class="on" onclick="setMode(true)">◆ 累积建图</button>
+      <button id="mLive" onclick="setMode(false)">◇ 实时扫描</button>
+    </div>
+    <div class="sep"></div>
+    <div class="sec"><div class="tt">操作</div>
+      <button onclick="resetPts()">↺ 清除点云</button>
+      <button onclick="exportPLY()">⬇ 导出 PLY</button>
+      <button onclick="camera.position.set(pPos.x,pPos.y+1200,pPos.z+10);controls.target.copy(pPos)">◎ 快速俯视</button>
+    </div>
+    <div class="sep"></div>
+    <div class="sec"><div class="tt">统计</div>
+      <div class="kv"><span class="k">渲染点数</span><span class="v" id="vPts">0</span></div>
+      <div class="kv"><span class="k">总计接收</span><span class="v" id="vTotal">0</span></div>
+      <div class="kv"><span class="k">FPS</span><span class="v" id="vFps">0</span></div>
+      <div class="kv"><span class="k">玩家 X</span><span class="v" id="vX">-</span></div>
+      <div class="kv"><span class="k">玩家 Y</span><span class="v" id="vY">-</span></div>
+      <div class="kv"><span class="k">玩家 Z</span><span class="v" id="vZ">-</span></div>
+    </div>
+    <div class="sep"></div>
+    <div class="sec"><div class="tt">图例</div>
+      <div class="kv"><span class="k"><span style="color:#00e5ff">●</span> 高 &gt;400</span><span class="v"></span></div>
+      <div class="kv"><span class="k"><span style="color:#40c040">●</span> 中 100~400</span><span class="v"></span></div>
+      <div class="kv"><span class="k"><span style="color:#c09020">●</span> 低 &lt;100</span><span class="v"></span></div>
+    </div>
+    <div class="sep"></div>
+    <div class="sec"><div class="tt">快捷键</div>
+      <div class="kv"><span class="k">1 / 2 / 3</span><span class="v">摄像机</span></div>
+      <div class="kv"><span class="k">A / L</span><span class="v">累积/实时</span></div>
+      <div class="kv"><span class="k">R / T / E</span><span class="v">清除/俯视/导出</span></div>
+      <div class="kv"><span class="k">[ / ]</span><span class="v">缩小/放大点</span></div>
+    </div>
+  </div>
+  <div id="pf"><span class="dot off" id="wsDot"></span><span id="wsText">等待连接...</span></div>
+</div>
+<div id="hint">🖱 左拖旋转 · 滚轮缩放 · 右键平移 ·  1/2/3 切换视角</div>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.160.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.160.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const WS='ws://127.0.0.1:21384/ws', MAX=600_000, CELL=6;
+let camMode=2, accMode=true, ws=null, rTimer=null;
+let pPos=new THREE.Vector3(), totalRcvd=0, gridMap=new Map(), activeCount=0;
+const $=id=>document.getElementById(id);
+const vPts=$('vPts'),vTotal=$('vTotal'),vFps=$('vFps'),vX=$('vX'),vY=$('vY'),vZ=$('vZ'),wsDot=$('wsDot'),wsText=$('wsText'),hint=$('hint');
+
+// ── Three.js ──
+const container=$('vp');
+const scene=new THREE.Scene(); scene.background=new THREE.Color(0x0a0e14); scene.fog=new THREE.FogExp2(0x0a0e14,0.00004);
+const camera=new THREE.PerspectiveCamera(65,container.clientWidth/container.clientHeight,4,20000);
+camera.position.set(0,300,500);
+const renderer=new THREE.WebGLRenderer({antialias:true,powerPreference:'high-performance'});
+renderer.setSize(container.clientWidth,container.clientHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio,2));
+renderer.outputColorSpace=THREE.SRGBColorSpace; container.appendChild(renderer.domElement);
+const controls=new OrbitControls(camera,renderer.domElement);
+controls.enableDamping=true; controls.dampingFactor=0.12;
+controls.target.set(0,0,0); controls.maxDistance=12000; controls.minDistance=3; controls.update();
+
+// ── 3D井字格 ──
+const gs=4096,stp=256;
+const gm=new THREE.LineBasicMaterial({color:0x142818,transparent:true,opacity:0.45,depthTest:true});
+for(let i=-gs/2;i<=gs/2;i+=stp){
+  scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(i,0,-gs/2),new THREE.Vector3(i,0,gs/2)]),gm));
+  scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-gs/2,0,i),new THREE.Vector3(gs/2,0,i)]),gm));
+}
+const vm=new THREE.LineBasicMaterial({color:0x0c1c10,transparent:true,opacity:0.3,depthTest:true});
+for(let x=-gs/2;x<=gs/2;x+=512)for(let z=-gs/2;z<=gs/2;z+=512)
+  scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x,-300,z),new THREE.Vector3(x,1200,z)]),vm));
+const hm=new THREE.LineBasicMaterial({color:0x0e1a14,transparent:true,opacity:0.2,depthTest:true});
+for(let i=-gs/2;i<=gs/2;i+=stp*2){
+  scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(i,512,-gs/2),new THREE.Vector3(i,512,gs/2)]),hm));
+  scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-gs/2,512,i),new THREE.Vector3(gs/2,512,i)]),hm));
+}
+const mm=new THREE.LineBasicMaterial({color:0x1a4020,transparent:true,opacity:0.55,depthTest:true});
+scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-gs/2-100,0,0),new THREE.Vector3(gs/2+100,0,0)]),mm));
+scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0,0,-gs/2-100),new THREE.Vector3(0,0,gs/2+100)]),mm));
+scene.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0,-300,0),new THREE.Vector3(0,1500,0)]),mm));
+
+// ── 玩家标记 ──
+const pGeo=new THREE.SphereGeometry(8,16,16),pMat=new THREE.MeshBasicMaterial({color:0xffffff});
+const pMarker=new THREE.Mesh(pGeo,pMat); scene.add(pMarker);
+const halo=new THREE.Mesh(new THREE.TorusGeometry(14,2,8,32),new THREE.MeshBasicMaterial({color:0x00ff50,transparent:true,opacity:0.6}));
+pMarker.add(halo);
+const arrow=new THREE.Mesh(new THREE.ConeGeometry(6,20,8,4),new THREE.MeshBasicMaterial({color:0x00ff50}));
+arrow.position.set(0,0,-30); arrow.rotation.x=-Math.PI/2; pMarker.add(arrow);
+
+// ── 点云 ──
+const ptGeo=new THREE.BufferGeometry();
+const ptPos=new Float32Array(MAX*3),ptCol=new Float32Array(MAX*3);
+ptGeo.setAttribute('position',new THREE.BufferAttribute(ptPos,3));
+ptGeo.setAttribute('color',new THREE.BufferAttribute(ptCol,3));
+ptGeo.setDrawRange(0,0);
+const ptMat=new THREE.PointsMaterial({size:3.5,vertexColors:true,blending:THREE.AdditiveBlending,depthWrite:false,depthTest:true,transparent:true,opacity:0.8,sizeAttenuation:true});
+scene.add(new THREE.Points(ptGeo,ptMat));
+
+// ── helpers ──
+const s2t=(x,y,z)=>({x,y:z,z:-y});
+const hcol=(y,lo=-500,hi=1500)=>{const t=Math.max(0,Math.min(1,(y-lo)/(hi-lo)));if(t<0.33){const s=t/0.33;return[0,0.7+s*0.3,0.9+s*0.1]}if(t<0.66){const s=(t-0.33)/0.33;return[s*0.8,0.85-s*0.15,0.5-s*0.5]}const s=(t-0.66)/0.34;return[0.7+s*0.3,0.4-s*0.4,0.05]};
+const gk=(x,y,z)=>`${Math.round(x/CELL)},${Math.round(y/CELL)},${Math.round(z/CELL)}`;
+
+function upd(frame){
+  const pts=frame.points;
+  if(accMode){
+    let a=0;
+    for(const p of pts){
+      if(activeCount+a>=MAX)break;
+      const k=gk(p.x,p.y,p.z); if(gridMap.has(k))continue; gridMap.set(k,true);
+      const t=s2t(p.x,p.y,p.z); const[c0,c1,c2]=hcol(t.y);
+      const i=(activeCount+a)*3; ptPos[i]=t.x; ptPos[i+1]=t.y; ptPos[i+2]=t.z; ptCol[i]=c0; ptCol[i+1]=c1; ptCol[i+2]=c2; a++;
+    }
+    activeCount+=a; totalRcvd+=pts.length;
+  }else{
+    activeCount=Math.min(pts.length,MAX);
+    for(let i=0;i<activeCount;i++){const p=pts[i],t=s2t(p.x,p.y,p.z);const[c0,c1,c2]=hcol(t.y);const j=i*3;ptPos[j]=t.x;ptPos[j+1]=t.y;ptPos[j+2]=t.z;ptCol[j]=c0;ptCol[j+1]=c1;ptCol[j+2]=c2;}
+    totalRcvd+=pts.length;
+  }
+  ptGeo.attributes.position.needsUpdate=true; ptGeo.attributes.color.needsUpdate=true; ptGeo.setDrawRange(0,activeCount);
+  if(frame.player_pos){const t=s2t(frame.player_pos.x,frame.player_pos.y,frame.player_pos.z);pPos.set(t.x,t.y,t.z);pMarker.position.copy(pPos);}
+  vPts.textContent=activeCount.toLocaleString(); vTotal.textContent=totalRcvd.toLocaleString();
+  vX.textContent=pPos.x.toFixed(0); vY.textContent=pPos.y.toFixed(0); vZ.textContent=pPos.z.toFixed(0);
+}
+
+// ── public API ──
+window.setCam=function(m){
+  camMode=m; ['cam1','cam3','camF'].forEach(id=>document.getElementById(id).classList.remove('on'));
+  if(m===1)document.getElementById('cam1').classList.add('on');
+  if(m===2)document.getElementById('cam3').classList.add('on');
+  if(m===3)document.getElementById('camF').classList.add('on');
+};
+window.setMode=function(acc){accMode=acc;document.getElementById('mAcc').classList.toggle('on',acc);document.getElementById('mLive').classList.toggle('on',!acc);};
+window.resetPts=function(){activeCount=0;totalRcvd=0;gridMap.clear();ptGeo.setDrawRange(0,0);ptGeo.attributes.position.needsUpdate=true;ptGeo.attributes.color.needsUpdate=true;vPts.textContent='0';vTotal.textContent='0';};
+window.exportPLY=function(){if(!activeCount)return;let p=`ply\nformat ascii 1.0\nelement vertex ${activeCount}\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n`;for(let i=0;i<activeCount;i++){const j=i*3;p+=`${ptPos[j].toFixed(3)} ${ptPos[j+1].toFixed(3)} ${ptPos[j+2].toFixed(3)} ${Math.round(ptCol[j]*255)} ${Math.round(ptCol[j+1]*255)} ${Math.round(ptCol[j+2]*255)}\n`;}const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([p]));a.download=`lidar_${Date.now()}.ply`;a.click();};
+
+// ── WS ──
+function conn(){
+  if(ws&&ws.readyState===WebSocket.OPEN)return;
+  try{ws=new WebSocket(WS)}catch(e){setWS(false);sch();return}
+  ws.onopen=()=>{setWS(true);if(rTimer){clearTimeout(rTimer);rTimer=null}}
+  ws.onmessage=e=>{try{const f=JSON.parse(e.data);if(f.points&&f.points.length>0)upd(f)}catch(_){}}
+  ws.onerror=()=>setWS(false); ws.onclose=()=>{setWS(false);sch()}
+}
+function sch(){if(!rTimer)rTimer=setTimeout(()=>{rTimer=null;conn()},3000)}
+function setWS(on){wsDot.className='dot '+(on?'on':'off');wsText.textContent=on?'已连接':'等待连接...'}
+
+// ── 快捷键 ──
+window.addEventListener('keydown',e=>{
+  switch(e.key){case'1':setCam(1);break;case'2':setCam(2);break;case'3':setCam(3);break;case'a':setMode(true);break;case'l':setMode(false);break;case'r':resetPts();break;case't':camera.position.set(pPos.x,pPos.y+1200,pPos.z+10);controls.target.copy(pPos);break;case'e':exportPLY();break;case'[':ptMat.size=Math.max(1,ptMat.size-0.5);break;case']':ptMat.size=Math.min(10,ptMat.size+0.5);break}
+});
+
+// ── 渲染循环 ──
+let fc=0,lft=performance.now();
+function anim(){
+  requestAnimationFrame(anim);
+  if(camMode===3){
+    // 自由轨道模式: 手动旋转/缩放
+  }else if(camMode===1){
+    // 第一人称: 摄像机在玩家眼睛位置
+    camera.position.copy(pPos);
+    controls.target.copy(pPos.clone().add(new THREE.Vector3(0,0,-100)));
+  }else{
+    // 第三人称: 平滑追尾
+    const d=pPos.clone().add(new THREE.Vector3(0,160,400));
+    camera.position.lerp(d,0.1); controls.target.lerp(pPos,0.15);
+  }
+  controls.update();
+  const t=performance.now()*0.003; pMat.color.setRGB(0.7+0.3*Math.sin(t),1,0.7+0.3*Math.sin(t));
+  halo.rotation.z+=0.01;
+  renderer.render(scene,camera);
+  fc++;const n=performance.now();if(n-lft>=1000){vFps.textContent=fc;fc=0;lft=n}
+  if(activeCount>50)hint.style.opacity='0';
+}
+anim();
+window.addEventListener('resize',()=>{camera.aspect=container.clientWidth/container.clientHeight;camera.updateProjectionMatrix();renderer.setSize(container.clientWidth,container.clientHeight)});
+conn();setWS(false);
+</script></body></html>
